@@ -32,6 +32,45 @@ pub struct Obs {
     gen: Mutex<u64>,
 }
 
+/// Turns whatever was typed into a WebSocket address OBS accepts:
+/// "10.0.0.5", "10.0.0.5:4455", "http://10.0.0.5", "ws://host:4455/" -> "ws://10.0.0.5:4455".
+/// https:// and wss:// become wss://. No port means OBS's default 4455.
+pub fn normalize_url(input: &str) -> String {
+    let t = input.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let lower = t.to_ascii_lowercase();
+    let (secure, rest) = match lower.find("://") {
+        Some(i) => (matches!(&lower[..i], "https" | "wss"), &t[i + 3..]),
+        None => (false, t),
+    };
+    let host_port = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+    let host_port = host_port.rsplit('@').next().unwrap_or(host_port); // drop user:pass@
+    let has_port = if host_port.starts_with('[') {
+        host_port.contains("]:")
+    } else {
+        host_port.matches(':').count() == 1 && host_port.rsplit(':').next().is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    };
+    let host_port = host_port.trim_end_matches(':');
+    format!("{}://{}{}", if secure { "wss" } else { "ws" }, host_port, if has_port { "" } else { ":4455" })
+}
+
+/// Plain-language reason a connection failed.
+fn explain_connect(url: &str, e: &tokio_tungstenite::tungstenite::Error) -> String {
+    let host = url.split("://").nth(1).unwrap_or(url);
+    let m = e.to_string().to_lowercase();
+    if m.contains("refused") {
+        format!("{host} answered, but nothing is listening on that port. In OBS: Tools > WebSocket Server Settings > Enable WebSocket server, and check the port (default 4455).")
+    } else if m.contains("timed out") || m.contains("unreachable") || m.contains("no route") {
+        format!("Can't reach {host}. Check the OBS PC's IP address, that both PCs are on the same network, and that Windows Firewall on the OBS PC allows OBS (port 4455).")
+    } else if m.contains("dns") || m.contains("resolve") || m.contains("lookup") || m.contains("known") {
+        format!("\"{host}\" isn't a known PC name. Use the OBS PC's IP address (OBS: Tools > WebSocket Server Settings > Show Connect Info).")
+    } else {
+        format!("Could not connect to {host} ({e})")
+    }
+}
+
 pub fn auth_string(password: &str, salt: &str, challenge: &str) -> String {
     let b64 = base64::engine::general_purpose::STANDARD;
     let secret = b64.encode(Sha256::digest(format!("{password}{salt}").as_bytes()));
@@ -82,12 +121,14 @@ impl Obs {
     async fn session(self: &Arc<Self>, my_gen: u64) -> Result<()> {
         let (url, password) = {
             let c = self.cfg.lock();
-            (c.url.clone(), c.password.clone())
+            (normalize_url(&c.url), c.password.clone())
         };
+        let host = url.split("://").nth(1).unwrap_or(&url).to_string();
+        *self.status.lock() = format!("Connecting to {host}…");
         let (ws, _) = tokio::time::timeout(Duration::from_secs(4), tokio_tungstenite::connect_async(url.as_str()))
             .await
-            .map_err(|_| anyhow!("no answer from {url}"))?
-            .map_err(|e| anyhow!("could not connect to {url} ({e})"))?;
+            .map_err(|_| anyhow!("No answer from {host}. Check the OBS PC's IP address and that Windows Firewall on the OBS PC allows OBS (port 4455)."))?
+            .map_err(|e| anyhow!("{}", explain_connect(&url, &e)))?;
         let (mut wr, mut rd) = ws.split();
         let hello = next_json(&mut rd).await?;
         if hello["op"] != 0 {
@@ -96,20 +137,27 @@ impl Obs {
         let mut ident = json!({"rpcVersion": 1, "eventSubscriptions": 4}); // Scenes events
         if let Some(a) = hello["d"]["authentication"].as_object() {
             if password.is_empty() {
-                bail!("OBS asks for a password (Tools > WebSocket Server Settings)");
+                bail!("OBS asks for a password. Copy it from OBS: Tools > WebSocket Server Settings > Show Connect Info.");
             }
             let (salt, ch) = (a["salt"].as_str().unwrap_or(""), a["challenge"].as_str().unwrap_or(""));
             ident["authentication"] = json!(auth_string(&password, salt, ch));
         }
         wr.send(Message::Text(json!({"op": 1, "d": ident}).to_string())).await?;
-        let id = next_json(&mut rd).await.map_err(|_| anyhow!("wrong OBS WebSocket password"))?;
+        let id = next_json(&mut rd).await.map_err(|e| {
+            let m = e.to_string();
+            if m.contains("4009") || m.to_lowercase().contains("auth") || password.is_empty() {
+                anyhow!("Wrong password. Copy it from OBS: Tools > WebSocket Server Settings > Show Connect Info.")
+            } else {
+                anyhow!("OBS closed the connection while logging in ({m})")
+            }
+        })?;
         if id["op"] != 2 {
             bail!("OBS refused the connection");
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<Req>();
         *self.tx.lock() = Some(tx);
         *self.connected.lock() = true;
-        *self.status.lock() = "Connected".into();
+        *self.status.lock() = format!("Connected to {host}");
         let me = self.clone();
         tokio::spawn(async move {
             if let Ok(v) = me.call("GetCurrentProgramScene", json!({})).await {
@@ -240,7 +288,8 @@ where
         let m = tokio::time::timeout(Duration::from_secs(4), rd.next()).await.map_err(|_| anyhow!("timed out"))?;
         match m {
             Some(Ok(Message::Text(t))) => return Ok(serde_json::from_str(&t)?),
-            Some(Ok(Message::Close(_))) | None => bail!("closed"),
+            Some(Ok(Message::Close(f))) => bail!("closed{}", f.map(|f| format!(" {} {}", u16::from(f.code), f.reason)).unwrap_or_default()),
+            None => bail!("closed"),
             Some(Ok(_)) => continue,
             Some(Err(e)) => bail!("{e}"),
         }
@@ -250,6 +299,22 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn forgiving_addresses() {
+        for (i, o) in [
+            ("http://10.230.5.125", "ws://10.230.5.125:4455"),
+            ("10.230.5.125", "ws://10.230.5.125:4455"),
+            ("10.230.5.125:4460", "ws://10.230.5.125:4460"),
+            (" ws://10.0.0.2:4455/ ", "ws://10.0.0.2:4455"),
+            ("HTTP://obs-pc:4455/path", "ws://obs-pc:4455"),
+            ("https://obs.example", "wss://obs.example:4455"),
+            ("wss://obs.example:443", "wss://obs.example:443"),
+            ("10.0.0.2:", "ws://10.0.0.2:4455"),
+            ("localhost", "ws://localhost:4455"),
+        ] {
+            assert_eq!(normalize_url(i), o, "{i}");
+        }
+    }
     #[test]
     fn auth_matches_protocol_example() {
         // Values computed per the obs-websocket v5 spec: base64(sha256(base64(sha256(pw+salt)) + challenge)).

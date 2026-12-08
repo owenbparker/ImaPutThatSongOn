@@ -175,6 +175,8 @@ function tick() {
   $('#obsState').textContent = L.obs.connected ? (L.obs.program ? `on ${L.obs.program}` : 'linked') : 'off';
   $('#chipObs .dot').className = 'dot ' + (L.obs.connected ? 'green' : 'red');
   $('#chipObs').title = L.obs.status;
+  const os = document.getElementById('obsStatus');
+  if (os) { os.textContent = L.obs.status; os.style.color = L.obs.connected ? 'var(--green)' : 'var(--red)'; }
   $('#recSummary').textContent = rec === L.cams.length ? 'all recording' : `${L.cams.length - rec} not recording`;
   $('#restartNote').hidden = !L.restart_needed;
   // marks
@@ -434,7 +436,7 @@ function drawSettings() {
   const st = S.settings, body = $('#dBody');
   body.innerHTML = '';
   const field = (label, input) => [el('label', {}, label), input];
-  const obsUrl = el('input', { value: st.obs.url, placeholder: 'ws://OBS-PC-address:4455' });
+  const obsUrl = el('input', { value: st.obs.url, placeholder: 'OBS PC IP address, e.g. 10.230.5.125' });
   const obsPw = el('input', { type: 'password', placeholder: st.obs.has_password ? '(saved, leave blank to keep)' : 'obs-websocket password' });
   const obsScene = el('input', { value: st.obs.replay_scene, list: 'dl-scenes' });
   const obsTr = el('input', { value: st.obs.transition, placeholder: 'OBS transition name, blank = current' });
@@ -447,8 +449,8 @@ function drawSettings() {
       el('span'), el('span', {}, el('button', { class: 'pill sm', onclick: () => {
         const b = { do: 'obs_settings', url: obsUrl.value, replay_scene: obsScene.value, transition: obsTr.value };
         if (obsPw.value) b.password = obsPw.value;
-        act(b).then(r => r !== null && msg('OBS settings saved'));
-      } }, 'Save OBS settings'), ' ', el('span', { class: 'sub' }, S.live.obs.status))));
+        act(b).then(r => { if (r !== null) { msg('OBS settings saved, connecting…'); setTimeout(() => { obsUrl.value = S.settings.obs.url; }, 400); } });
+      } }, 'Save OBS settings'), ' ', el('span', { class: 'sub', id: 'obsStatus' }, S.live.obs.status))));
   const res = el('select', {}, ['1920x1080', '1280x720', '2560x1440', '3840x2160'].map(v => el('option', { value: v, selected: v === `${st.width}x${st.height}` }, v)));
   const rate = el('select', {}, [25, 30, 50, 60].map(v => el('option', { value: v, selected: v === st.fps }, `${v} fps`)));
   const enc = el('select', {}, [['auto', 'Auto (NVIDIA HEVC, then H.264, then CPU)'], ['hevc_nvenc', 'NVIDIA HEVC'], ['h264_nvenc', 'NVIDIA H.264'], ['libx264', 'CPU (x264)']].map(([v, n]) => el('option', { value: v, selected: v === st.encoder }, n)));

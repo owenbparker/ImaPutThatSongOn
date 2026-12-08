@@ -460,7 +460,7 @@ async fn act(a: &Arc<App>, b: &Value) -> Result<Value, String> {
             {
                 let mut c = a.cfg.write();
                 if let Some(v) = b["url"].as_str() {
-                    c.obs.url = v.trim().to_string();
+                    c.obs.url = crate::obs::normalize_url(v);
                 }
                 if let Some(v) = b["password"].as_str() {
                     c.obs.password = v.to_string();
