@@ -1,0 +1,58 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo test
+
+  windows:
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=0.1.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - name: Get ffmpeg (BtbN build with NVENC)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffx
+          $exe = Get-ChildItem -Recurse ffx -Filter ffmpeg.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force pkg/SCC-Replay | Out-Null
+          Copy-Item $exe.FullName pkg/SCC-Replay/ffmpeg.exe
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item target/release/scc-replay.exe "pkg/SCC-Replay/SCC Replay.exe"
+          Copy-Item README.md pkg/SCC-Replay/README.md
+          Compress-Archive -Path pkg/SCC-Replay -DestinationPath "SCC-Replay-${{ steps.v.outputs.version }}-win64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SCC-Replay-win64
+          path: SCC-Replay-*.zip
+      - name: Release (main only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.version }}
+          name: SCC Replay v${{ steps.v.outputs.version }}
+          files: SCC-Replay-*.zip

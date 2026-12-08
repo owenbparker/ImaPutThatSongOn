@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SCC Replay</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="app">
+
+<header class="gl bar" id="top">
+  <div class="brand"><span class="logo">SCC</span>SCC Replay <span class="ver" id="ver"></span></div>
+  <button class="pill" data-open="inputs">Inputs</button>
+  <button class="pill" data-open="settings">Settings</button>
+  <div class="chips">
+    <span class="chip" id="chipRec"><i class="dot red"></i>Record <b class="mono" id="recTime">0:00:00</b></span>
+    <span class="chip" id="chipCams"><i class="dot"></i>Inputs <b id="camCount">0/0</b></span>
+    <span class="chip" id="chipObs" title=""><i class="dot"></i>OBS <b id="obsState">off</b></span>
+    <span class="chip mono" id="clock">00:00:00:00</span>
+  </div>
+</header>
+
+<div class="note" id="restartNote" hidden>Recording settings changed. Close and reopen SCC Replay to use them.</div>
+
+<section class="gl" id="monitors">
+  <div class="inputs">
+    <div class="row"><span class="hd">Inputs</span><span class="sub" id="recSummary"></span><span class="hint">Click: angle on the selected channel · Shift-click: the other channel</span></div>
+    <div class="grid" id="inGrid"></div>
+  </div>
+  <div class="outs" id="outs"></div>
+</section>
+
+<section class="gl bar" id="transport">
+  <div class="seg" id="chSel"></div>
+  <div class="mid">
+    <button class="pill" data-do="to_in" title="Go to In (Home)">|◀ In</button>
+    <button class="pill" data-act="mark_in" title="Mark In (I)">Mark In</button>
+    <button class="pill" data-act="mark_out" title="Mark Out (O)">Mark Out</button>
+    <button class="pill" data-do="to_out" title="Go to Out (End)">Out ▶|</button>
+    <button class="pill gold-ol" data-act="save_clip" title="Save clip (Enter)">Save clip</button>
+    <span class="marks mono" id="marks"></span>
+    <span class="sep"></span>
+    <button class="pill" data-quick="5" title="Last 5 s (F5)">5 s</button>
+    <button class="pill" data-quick="10" title="Last 10 s (F6)">10 s</button>
+    <button class="pill" data-quick="20" title="Last 20 s (F7)">20 s</button>
+    <span class="sep"></span>
+    <button class="pill" data-step="-1" title="Back one frame (←)">◀▮</button>
+    <button class="pill play" id="playBtn" title="Play / pause (Space)">Play</button>
+    <button class="pill" data-step="1" title="Forward one frame (→)">▮▶</button>
+    <div class="seg small" id="speeds"></div>
+    <button class="pill" data-do="live" title="Back to live on this channel (G)">Live</button>
+    <span class="sep"></span>
+    <button class="take" id="takeBtn" title="Take the replay scene in OBS (T)">TAKE</button>
+    <button class="pill" id="backBtn" title="Back to the scene before Take (Y)">Back</button>
+  </div>
+  <span class="msg" id="msg"></span>
+</section>
+
+<section class="gl panel" id="clips">
+  <div class="phead">
+    <span class="ptitle">Clip list</span>
+    <div class="seg" id="pages"></div>
+    <input class="search" id="search" placeholder="Search clips…">
+    <span class="tools">
+      <button class="pill sm" data-pop="clips"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><rect x="8" y="8" width="5" height="4" rx="1" class="f"/></svg>Pop out</button>
+      <button class="pill sm" data-full="clips"><svg viewBox="0 0 16 16"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>Full screen</button>
+    </span>
+  </div>
+  <div class="tbl" id="clipTbl"></div>
+</section>
+
+<section class="gl panel" id="playlist">
+  <div class="phead">
+    <span class="ptitle">Playlist</span>
+    <div class="seg" id="pls"></div>
+    <button class="pill sm" id="plPlay">Play on <b id="plCh">A</b></button>
+    <button class="pill sm" id="plRename">Rename</button>
+    <span class="tools">
+      <button class="pill sm" data-pop="playlist"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><rect x="8" y="8" width="5" height="4" rx="1" class="f"/></svg>Pop out</button>
+      <button class="pill sm" data-full="playlist"><svg viewBox="0 0 16 16"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>Full screen</button>
+    </span>
+  </div>
+  <div class="tbl" id="plTbl"></div>
+</section>
+
+</div>
+
+<aside class="drawer" id="drawer" hidden>
+  <div class="gl dpanel">
+    <div class="dhead"><span class="ptitle" id="dTitle">Inputs</span><button class="pill sm" id="dClose">Close</button></div>
+    <div id="dBody"></div>
+  </div>
+</aside>
+
+<script src="/app.js"></script>
+</body>
+</html>

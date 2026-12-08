@@ -1,0 +1,25 @@
+[package]
+name = "scc-replay"
+version = "0.1.0"
+edition = "2021"
+description = "SCC Replay: multi-camera instant replay for OBS productions (records NDI/capture cameras, plays replays back out over NDI)"
+license = "UNLICENSED"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.5", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libloading = "0.8"
+jpeg-encoder = "0.6"
+tokio-tungstenite = "0.23"
+futures-util = "0.3"
+sha2 = "0.10"
+base64 = "0.22"
+parking_lot = "0.12"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
