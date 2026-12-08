@@ -10,6 +10,7 @@ mod events;
 mod index;
 mod ndi;
 mod obs;
+mod out;
 mod recorder;
 
 use channel::{Cams, Channel, PlaySettings};
@@ -34,6 +35,8 @@ pub struct App {
     pub restart_needed: Mutex<bool>,
     pub hwaccel: String,
     pub sys: Arc<Mutex<SysStats>>,
+    /// Live HEVC feeds to OBS sources, per channel (only while someone watches).
+    pub streams: Mutex<std::collections::HashMap<usize, tokio::sync::broadcast::Sender<axum::body::Bytes>>>,
 }
 
 /// PC load for the performance readout.
@@ -217,7 +220,9 @@ async fn main() -> anyhow::Result<()> {
         restart_needed: Mutex::new(false),
         hwaccel: hwaccel.clone(),
         sys: Arc::new(Mutex::new(SysStats::default())),
+        streams: Mutex::new(Default::default()),
     });
+    out::start_raw_server(app.clone(), out::raw_port(port));
     watch_system(app.sys.clone());
     for i in 0..cams.read().len() {
         app.start_camera(i);

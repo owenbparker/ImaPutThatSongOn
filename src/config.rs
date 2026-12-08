@@ -105,6 +105,9 @@ pub struct Config {
     pub buffer_minutes: u32,
     /// Decoded frames each replay channel keeps for reverse and frame stepping.
     pub cache_frames: usize,
+    /// Bitrate of the HEVC feed to the OBS source (Mbps).
+    #[serde(default = "stream_mbps")]
+    pub stream_mbps: u32,
     pub cameras: Vec<CameraCfg>,
     pub channels: Vec<String>,
     pub obs: ObsCfg,
@@ -127,6 +130,7 @@ impl Default for Config {
             bitrate_mbps: 40,
             buffer_minutes: 0,
             cache_frames: 150,
+            stream_mbps: 150,
             cameras: cams
                 .iter()
                 .enumerate()
@@ -136,6 +140,10 @@ impl Default for Config {
             obs: ObsCfg::default(),
         }
     }
+}
+
+fn stream_mbps() -> u32 {
+    150
 }
 
 impl Config {

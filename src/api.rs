@@ -39,6 +39,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/preview/ch/:c", get(ch_preview))
         .route("/ws", get(ws))
         .route("/ws/video", get(video_ws))
+        .route("/stream/:file", get(crate::out::hevc_stream))
+        .route("/api/channels", get(channels))
         .with_state(app)
 }
 
@@ -134,6 +136,13 @@ async fn push(mut sock: WebSocket, a: Arc<App>) {
         }
         tokio::time::sleep(Duration::from_millis(140)).await;
     }
+}
+
+/// For the OBS plugin: the channels and how to reach them.
+async fn channels(a: S) -> Json<Value> {
+    let c = a.cfg.read();
+    let list: Vec<Value> = a.channels.iter().enumerate().map(|(i, ch)| json!({"index": i, "name": ch.state.lock().name})).collect();
+    Json(json!({"app": "SCC Replay", "version": env!("CARGO_PKG_VERSION"), "channels": list, "raw_port": crate::out::raw_port(c.port), "width": c.width, "height": c.height, "fps": c.fps}))
 }
 
 async fn video_ws(a: S, up: WebSocketUpgrade) -> Response {

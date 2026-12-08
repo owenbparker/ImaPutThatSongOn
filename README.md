@@ -22,7 +22,10 @@ to OBS over NDI (`SCC Replay A`, `SCC Replay B`).
    - **Custom (ffmpeg)** / **Test pattern**.
 4. **Settings**: OBS WebSocket address + password, the replay scene used by TAKE, and the recording
    format (default 1080p60, NVIDIA HEVC 40 Mbps per input; falls back to H.264 / CPU).
-5. In OBS, add NDI sources `SCC Replay A` / `SCC Replay B` to the replay scene.
+5. In OBS (on the OBS PC), install the plugin from the `OBS plugin` folder
+   (`Install-SCC-Replay-OBS-plugin.cmd`, OBS closed), then **Sources > + > SCC Replay Channel**:
+   type the replay PC's IP, pick the channel and the Transport (HEVC on any network, Uncompressed
+   with 10 GbE, Same PC). The NDI outputs `SCC Replay A` / `SCC Replay B` still work too.
 
 ## Operating
 

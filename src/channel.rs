@@ -81,6 +81,8 @@ pub struct Channel {
     pub preview: Mutex<Option<Arc<Vec<u8>>>>,
     /// Bumped on every new preview picture (the operator screen streams on change).
     pub preview_seq: AtomicU64,
+    /// Output listeners (OBS source feeds): every output frame is offered to each, dropped if busy.
+    pub taps: Mutex<Vec<SyncSender<Arc<Vec<u8>>>>>,
     stop: AtomicBool,
 }
 
@@ -154,6 +156,7 @@ impl Channel {
             }),
             preview: Mutex::new(None),
             preview_seq: AtomicU64::new(0),
+            taps: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
         })
     }
@@ -372,6 +375,12 @@ impl Channel {
     fn out(&self, sender: &Option<ndi::Sender>, frame: &Arc<Vec<u8>>, set: &PlaySettings, tick: u64, every: u64, ptx: &SyncSender<Arc<Vec<u8>>>) {
         if let Some(s) = sender {
             s.send_nv12(frame, set.width, set.height, set.fps as i32, 1);
+        }
+        {
+            let mut taps = self.taps.lock();
+            if !taps.is_empty() {
+                taps.retain(|t| !matches!(t.try_send(frame.clone()), Err(std::sync::mpsc::TrySendError::Disconnected(_))));
+            }
         }
         if tick % every == 0 {
             let _ = ptx.try_send(frame.clone()); // skipped if the previous one is still being encoded

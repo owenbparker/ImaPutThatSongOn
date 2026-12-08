@@ -17,9 +17,50 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
 
+  obs-plugin:
+    runs-on: windows-latest
+    env:
+      OBS_VERSION: 32.0.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Get OBS headers and obs.dll
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/obsproject/obs-studio/archive/refs/tags/$env:OBS_VERSION.zip" -OutFile obs-src.zip
+          Expand-Archive obs-src.zip -DestinationPath obssrc
+          Invoke-WebRequest "https://github.com/obsproject/obs-studio/releases/download/$env:OBS_VERSION/OBS-Studio-$env:OBS_VERSION-Windows-x64.zip" -OutFile obs-bin.zip
+          Expand-Archive obs-bin.zip -DestinationPath obsbin
+      - name: Import library from obs.dll
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Recurse obsbin -Filter obs.dll | Where-Object { $_.FullName -match '64bit' } | Select-Object -First 1
+          dumpbin /NOLOGO /EXPORTS $dll.FullName | Out-File -Encoding ascii exports.txt
+          $names = Select-String -Path exports.txt -Pattern '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]{8}\s+(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+          "LIBRARY obs`r`nEXPORTS" | Out-File -Encoding ascii obs.def
+          $names | Out-File -Append -Encoding ascii obs.def
+          Write-Host "exports: $($names.Count)"
+          lib /NOLOGO /def:obs.def /machine:x64 /out:obs.lib
+      - name: Build plugin
+        shell: pwsh
+        run: |
+          $inc = (Get-ChildItem obssrc -Directory | Select-Object -First 1).FullName + "\libobs"
+          New-Item -ItemType Directory -Force out | Out-Null
+          cl /nologo /O2 /W3 /LD /MD /DWIN32 /D_WINDOWS /DNDEBUG /I "$inc" obs-plugin\src\scc-replay-source.c /Fo:out\ /link obs.lib ws2_32.lib /OUT:out\scc-replay-source.dll
+          if (!(Test-Path out\scc-replay-source.dll)) { exit 1 }
+          Copy-Item obs-plugin\install\Install-SCC-Replay-OBS-plugin.cmd out\
+          Copy-Item obs-plugin\README.md out\README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SCC-Replay-OBS-plugin
+          path: |
+            out/scc-replay-source.dll
+            out/Install-SCC-Replay-OBS-plugin.cmd
+            out/README.md
+
   windows:
     runs-on: windows-latest
-    needs: test
+    needs: [test, obs-plugin]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -38,6 +79,10 @@ jobs:
           $exe = Get-ChildItem -Recurse ffx -Filter ffmpeg.exe | Select-Object -First 1
           New-Item -ItemType Directory -Force pkg/SCC-Replay | Out-Null
           Copy-Item $exe.FullName pkg/SCC-Replay/ffmpeg.exe
+      - uses: actions/download-artifact@v4
+        with:
+          name: SCC-Replay-OBS-plugin
+          path: pkg/SCC-Replay/OBS plugin
       - name: Package
         shell: pwsh
         run: |
