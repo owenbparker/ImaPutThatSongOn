@@ -46,7 +46,7 @@ jobs:
         run: |
           $inc = (Get-ChildItem obssrc -Directory | Select-Object -First 1).FullName + "\libobs"
           New-Item -ItemType Directory -Force out | Out-Null
-          cl /nologo /O2 /W3 /LD /MD /DWIN32 /D_WINDOWS /DNDEBUG /I "$inc" obs-plugin\src\scc-replay-source.c /Fo:out\ /link obs.lib ws2_32.lib /OUT:out\scc-replay-source.dll
+          cl /nologo /O2 /W3 /LD /MD /DWIN32 /D_WINDOWS /DNDEBUG /I "$inc" /I obs-plugin\\gen obs-plugin\src\scc-replay-source.c /Fo:out\ /link obs.lib ws2_32.lib /OUT:out\scc-replay-source.dll
           if (!(Test-Path out\scc-replay-source.dll)) { exit 1 }
           Copy-Item obs-plugin\install\Install-SCC-Replay-OBS-plugin.cmd out\
           Copy-Item obs-plugin\README.md out\README.md
