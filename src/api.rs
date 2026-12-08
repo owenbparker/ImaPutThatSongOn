@@ -38,6 +38,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/preview/cam/:i", get(cam_preview))
         .route("/api/preview/ch/:c", get(ch_preview))
         .route("/ws", get(ws))
+        .route("/ws/video", get(video_ws))
         .with_state(app)
 }
 
@@ -69,6 +70,7 @@ fn live_state(a: &App) -> Value {
                 "i": i, "id": c.id, "name": c.name, "short": c.short, "team": c.team, "offset_ms": c.offset_ms,
                 "source": c.source, "desc": c.source.describe(),
                 "recording": st.recording, "message": st.message,
+                "fps": st.fps, "speed": st.speed, "drop_frames": st.drop_frames, "dup_frames": st.dup_frames,
                 "earliest": idx.earliest(), "latest": idx.latest(),
             })
         })
@@ -84,6 +86,8 @@ fn live_state(a: &App) -> Value {
             "replay_scene": a.obs.cfg.lock().replay_scene.clone(),
         },
         "restart_needed": *a.restart_needed.lock(),
+        "sys": a.sys.lock().clone(),
+        "hwaccel": a.hwaccel,
     })
 }
 
@@ -129,6 +133,47 @@ async fn push(mut sock: WebSocket, a: Arc<App>) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(140)).await;
+    }
+}
+
+async fn video_ws(a: S, up: WebSocketUpgrade) -> Response {
+    let a = a.0.clone();
+    up.on_upgrade(move |sock| push_video(sock, a))
+}
+
+/// Pushes every new preview picture as a binary message: [kind (0 = input, 1 = channel), index, JPEG...].
+/// Only the newest picture is sent, so a slow screen just gets fewer frames, never a backlog.
+async fn push_video(mut sock: WebSocket, a: Arc<App>) {
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
+    let mut seen: HashMap<(u8, usize), (usize, u64)> = HashMap::new();
+    loop {
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        let mut take = |kind: u8, i: usize, key: usize, seq: u64, pic: Option<Arc<Vec<u8>>>| {
+            if seen.get(&(kind, i)) == Some(&(key, seq)) {
+                return;
+            }
+            seen.insert((kind, i), (key, seq));
+            if let Some(j) = pic {
+                let mut m = Vec::with_capacity(j.len() + 2);
+                m.push(kind);
+                m.push(i as u8);
+                m.extend_from_slice(&j);
+                out.push(m);
+            }
+        };
+        for (i, rt) in a.cams.read().iter().enumerate() {
+            take(0, i, Arc::as_ptr(rt) as usize, rt.preview_seq.load(Ordering::Relaxed), rt.preview.lock().clone());
+        }
+        for (i, ch) in a.channels.iter().enumerate() {
+            take(1, i, 0, ch.preview_seq.load(Ordering::Relaxed), ch.preview.lock().clone());
+        }
+        for m in out {
+            if sock.send(Message::Binary(m)).await.is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(8)).await;
     }
 }
 

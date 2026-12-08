@@ -32,6 +32,53 @@ pub struct App {
     pub marks: Mutex<Marks>,
     /// Settings that only apply after a restart were changed.
     pub restart_needed: Mutex<bool>,
+    pub hwaccel: String,
+    pub sys: Arc<Mutex<SysStats>>,
+}
+
+/// PC load for the performance readout.
+#[derive(Default, Clone, serde::Serialize)]
+pub struct SysStats {
+    pub cpu: f32,
+    pub gpu: Option<f32>,
+    pub gpu_enc: Option<f32>,
+    pub gpu_dec: Option<f32>,
+    pub gpu_name: String,
+}
+
+fn watch_system(stats: Arc<Mutex<SysStats>>) {
+    std::thread::spawn(move || {
+        let mut sys = sysinfo::System::new();
+        let mut smi = true;
+        loop {
+            sys.refresh_cpu_usage();
+            stats.lock().cpu = (sys.global_cpu_usage() * 10.0).round() / 10.0;
+            if smi {
+                let mut c = std::process::Command::new("nvidia-smi");
+                c.args(["--query-gpu=name,utilization.gpu,utilization.encoder,utilization.decoder", "--format=csv,noheader,nounits"]);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    c.creation_flags(0x0800_0000);
+                }
+                match c.output() {
+                    Ok(o) if o.status.success() => {
+                        let t = String::from_utf8_lossy(&o.stdout);
+                        let p: Vec<&str> = t.lines().next().unwrap_or("").split(',').map(str::trim).collect();
+                        if p.len() >= 4 {
+                            let mut s = stats.lock();
+                            s.gpu_name = p[0].to_string();
+                            s.gpu = p[1].parse().ok();
+                            s.gpu_enc = p[2].parse().ok();
+                            s.gpu_dec = p[3].parse().ok();
+                        }
+                    }
+                    _ => smi = false, // no NVIDIA driver tools: stop asking
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+    });
 }
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -61,6 +108,39 @@ impl App {
         self.cfg.read().save(&self.cfg_path)
     }
 }
+
+/// Windows: put SCC Replay in a job object that kills every ffmpeg it started when the app
+/// closes or crashes, so encoders/decoders never pile up across restarts.
+#[cfg(windows)]
+fn kill_children_on_exit() {
+    use windows_sys::Win32::System::JobObjects::*;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        AssignProcessToJobObject(job, GetCurrentProcess());
+        // The handle is kept open on purpose: Windows closes it when this process ends.
+    }
+}
+#[cfg(not(windows))]
+fn kill_children_on_exit() {}
+
+/// Earlier SCC Replay runs that crashed may have left ffmpeg recorders running (before the job
+/// object existed); stop those that write into this data folder.
+#[cfg(windows)]
+fn stop_leftover_ffmpeg(data_dir: &Path) {
+    let filter = data_dir.display().to_string().replace('\'', "''");
+    let ps = format!("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\" | Where-Object {{ $_.CommandLine -like '*{filter}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}");
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &ps]).creation_flags(0x0800_0000).status();
+}
+#[cfg(not(windows))]
+fn stop_leftover_ffmpeg(_: &Path) {}
 
 fn find_ffmpeg(exe_dir: &Path) -> PathBuf {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
@@ -95,6 +175,8 @@ async fn main() -> anyhow::Result<()> {
     let exe_dir = std::env::current_exe()?.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let data_dir = arg("--data").map(PathBuf::from).or_else(|| std::env::var_os("SCC_REPLAY_DATA").map(PathBuf::from)).unwrap_or_else(|| exe_dir.join("data"));
     std::fs::create_dir_all(&data_dir)?;
+    kill_children_on_exit();
+    stop_leftover_ffmpeg(&data_dir);
     let cfg_path = data_dir.join("config.json");
     let mut cfg = Config::load(&cfg_path);
     if let Some(p) = arg("--port").and_then(|p| p.parse().ok()) {
@@ -104,7 +186,14 @@ async fn main() -> anyhow::Result<()> {
     cfg.save(&cfg_path)?;
     let ffmpeg = arg("--ffmpeg").map(PathBuf::from).unwrap_or_else(|| find_ffmpeg(&exe_dir));
     let encoder = recorder::pick_encoder(&ffmpeg, &cfg.encoder);
-    println!("SCC Replay {} · data {} · ffmpeg {} · encoder {encoder}", env!("CARGO_PKG_VERSION"), data_dir.display(), ffmpeg.display());
+    let hwaccel = if std::env::var_os("SCC_REPLAY_SW_DECODE").is_some() { String::new() } else { recorder::pick_hwaccel(&ffmpeg, &encoder, &data_dir.join("tmp")) };
+    println!(
+        "SCC Replay {} · data {} · ffmpeg {} · encoder {encoder} · playback decode {}",
+        env!("CARGO_PKG_VERSION"),
+        data_dir.display(),
+        ffmpeg.display(),
+        if hwaccel.is_empty() { "CPU" } else { &hwaccel }
+    );
     if let Err(e) = ndi::available() {
         println!("NDI: {e} (NDI inputs and the NDI outputs are off; local devices still record)");
     }
@@ -126,7 +215,10 @@ async fn main() -> anyhow::Result<()> {
         obs: obs.clone(),
         marks: Mutex::new(Marks::default()),
         restart_needed: Mutex::new(false),
+        hwaccel: hwaccel.clone(),
+        sys: Arc::new(Mutex::new(SysStats::default())),
     });
+    watch_system(app.sys.clone());
     for i in 0..cams.read().len() {
         app.start_camera(i);
     }
@@ -135,7 +227,10 @@ async fn main() -> anyhow::Result<()> {
         (c.width as usize, c.height as usize, c.fps, c.cache_frames)
     };
     for ch in &channels {
-        ch.start(cams.clone(), PlaySettings { ffmpeg: ffmpeg.clone(), width: w, height: h, fps, cache_frames: cache, tmp_dir: data_dir.join("tmp") });
+        ch.start(
+            cams.clone(),
+            PlaySettings { ffmpeg: ffmpeg.clone(), width: w, height: h, fps, cache_frames: cache.max(fps as usize * 4), hwaccel: hwaccel.clone(), preview_width: (w / 2).max(320), preview_fps: fps },
+        );
     }
     obs.start();
 

@@ -143,3 +143,10 @@ body.pip .panel{flex:1;height:auto}
 [hidden]{display:none!important}
 .out .state{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
 .out .row .sub{flex:none}
+.thumb canvas{width:100%;height:100%;object-fit:cover;display:block}
+.screen canvas{width:100%;height:100%;object-fit:contain;display:block}
+.thumb .fps{position:absolute;left:6px;bottom:5px;font-size:10.5px;padding:1px 5px;border-radius:4px;background:rgba(0,0,0,.6);color:var(--t2)}
+.thumb .fps:empty{display:none}
+.bad{color:var(--red)!important}
+.out .stats{font-size:11px;color:var(--t4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#chipPerf b{font-weight:500}

@@ -99,6 +99,36 @@ function connect() {
   ws.onclose = () => { msg('Reconnecting…', true); setTimeout(connect, 1000); };
 }
 
+// ---------- live pictures: one websocket, binary JPEGs drawn on canvases ----------
+function connectVideo() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/video`);
+  ws.binaryType = 'arraybuffer';
+  const busy = {}, pending = {};
+  const draw = (key, buf) => {
+    busy[key] = true;
+    createImageBitmap(new Blob([new Uint8Array(buf, 2)], { type: 'image/jpeg' }))
+      .then(bmp => {
+        const c = document.querySelector(`canvas[data-v="${key}"]`);
+        if (c) {
+          if (c.width !== bmp.width || c.height !== bmp.height) { c.width = bmp.width; c.height = bmp.height; }
+          c.getContext('2d').drawImage(bmp, 0, 0);
+        }
+        bmp.close();
+      })
+      .catch(() => {})
+      .finally(() => {
+        busy[key] = false;
+        const p = pending[key];
+        if (p) { pending[key] = null; draw(key, p); }
+      });
+  };
+  ws.onmessage = ev => {
+    const b = new Uint8Array(ev.data, 0, 2), key = `${b[0]}:${b[1]}`;
+    if (busy[key]) pending[key] = ev.data; else draw(key, ev.data);  // only the newest waits
+  };
+  ws.onclose = () => setTimeout(connectVideo, 1000);
+}
+
 // ---------- top bar + inputs + monitors ----------
 function renderSettingsBits() {
   $('#ver').textContent = 'v' + S.settings.version;
@@ -111,13 +141,12 @@ function buildInputs() {
   g.innerHTML = '';
   g.classList.toggle('many', S.live.cams.length > 8);
   S.live.cams.forEach((c, i) => {
-    const img = el('img', { alt: '' });
+    const img = el('canvas', { 'data-v': `0:${i}` });
     const card = el('div', { class: 'cam', 'data-i': i, title: `${c.name} · ${c.desc}`,
       onclick: e => act({ do: 'angle', ch: e.shiftKey ? otherCh() : UI.sel, cam: i }) },
-      el('div', { class: 'thumb' }, img, el('span', { class: 'n' }, String(i + 1)), el('span', { class: 'chs' }), el('span', { class: 'rec' }), el('div', { class: 'off', hidden: true })),
+      el('div', { class: 'thumb' }, img, el('span', { class: 'n' }, String(i + 1)), el('span', { class: 'chs' }), el('span', { class: 'rec' }), el('span', { class: 'fps mono' }), el('div', { class: 'off', hidden: true })),
       el('span', { class: 'nm' }, el('i', { class: 'dot', style: `background:${TEAM[c.team] || '#8e8e93'}` }), c.name));
     g.append(card);
-    feed(img, `/api/preview/cam/${i}`, 300);
   });
 }
 const otherCh = () => (UI.sel + 1) % (S.live?.channels.length || 2);
@@ -126,14 +155,14 @@ function buildOuts() {
   const o = $('#outs');
   o.innerHTML = '';
   S.live.channels.forEach((ch, i) => {
-    const img = el('img', { alt: '' });
+    const img = el('canvas', { 'data-v': `1:${i}` });
     const box = el('div', { class: 'out', 'data-c': i, style: `--c:${CH_COLOR[i]}`, onclick: () => selectCh(i) },
       el('div', { class: 'row' }, el('span', { class: `tag ${CH_CLASS[i]}` }, chName(i)), el('span', { class: 'state' }), el('span', { class: 'sub', style: 'margin-left:auto' }, `NDI: SCC Replay ${chName(i)}`)),
       el('div', { class: 'screen' }, img),
       el('div', { class: 'bar2' }, el('i')),
-      el('div', { class: 'strip' }, el('b', { class: 'title' }), el('span', { class: 'mono r tc' }), el('span', { class: 'cam' }), el('span', { class: 'mono r sp', style: 'font-weight:700' })));
+      el('div', { class: 'strip' }, el('b', { class: 'title' }), el('span', { class: 'mono r tc' }), el('span', { class: 'cam' }), el('span', { class: 'mono r sp', style: 'font-weight:700' })),
+      el('div', { class: 'stats mono' }));
     o.append(box);
-    feed(img, `/api/preview/ch/${i}`, 120);
   });
   buildChSel();
 }
@@ -175,6 +204,9 @@ function tick() {
   $('#obsState').textContent = L.obs.connected ? (L.obs.program ? `on ${L.obs.program}` : 'linked') : 'off';
   $('#chipObs .dot').className = 'dot ' + (L.obs.connected ? 'green' : 'red');
   $('#chipObs').title = L.obs.status;
+  const y = L.sys || {};
+  $('#perf').textContent = `CPU ${Math.round(y.cpu || 0)}%` + (y.gpu != null ? ` · GPU ${y.gpu}% · enc ${y.gpu_enc}% · dec ${y.gpu_dec}%` : '');
+  $('#chipPerf').title = (y.gpu_name ? y.gpu_name + ' · ' : '') + `playback decode: ${L.hwaccel || 'CPU'}`;
   const os = document.getElementById('obsStatus');
   if (os) { os.textContent = L.obs.status; os.style.color = L.obs.connected ? 'var(--green)' : 'var(--red)'; }
   $('#recSummary').textContent = rec === L.cams.length ? 'all recording' : `${L.cams.length - rec} not recording`;
@@ -193,6 +225,10 @@ function tick() {
     const want = on.map(k => chName(k)).join(',');
     if (chs.dataset.v !== want) { chs.dataset.v = want; chs.innerHTML = ''; on.forEach(k => chs.append(el('span', { class: `tag ${CH_CLASS[k]}` }, chName(k)))); }
     card.querySelector('.rec').style.display = c.recording ? '' : 'none';
+    const f = card.querySelector('.fps');
+    f.textContent = c.recording && c.fps ? `${Math.round(c.fps)} fps${c.speed && c.speed < 0.97 ? ` · ${c.speed}x` : ''}` : '';
+    f.classList.toggle('bad', !!(c.recording && c.speed && c.speed < 0.97));
+    f.title = `Encoding ${c.fps} fps at ${c.speed}x real time · dropped ${c.drop_frames} · duplicated ${c.dup_frames}`;
     const off = card.querySelector('.off');
     off.hidden = c.recording;
     off.textContent = c.message || 'Not recording';
@@ -211,6 +247,11 @@ function tick() {
     box.querySelector('.cam').textContent = camName(ch.cam);
     box.querySelector('.sp').textContent = ch.follow_live ? '' : `${ch.speed}%`;
     box.querySelector('.strip').classList.toggle('air', ch.playing && !ch.follow_live);
+    const st = ch.stats || {}, want = fps();
+    const bad = st.out_fps && (st.out_fps < want - 1.5 || st.waits > 3 || st.late > 2);
+    const sEl = box.querySelector('.stats');
+    sEl.classList.toggle('bad', !!bad);
+    sEl.textContent = st.out_fps == null ? '' : `out ${st.out_fps} fps · new pictures ${st.new_fps}/s · decoded ${st.decode_fps}/s · waits ${st.waits} · late ${st.late} · restarts ${st.restarts} · ${st.decoder}`;
     const prog = ch.in_ms != null && ch.out_ms != null && ch.pos_ms != null ? Math.max(0, Math.min(1, (ch.pos_ms - ch.in_ms) / (ch.out_ms - ch.in_ms || 1))) : 0;
     box.querySelector('.bar2 i').style.width = `${prog * 100}%`;
   });
@@ -556,4 +597,5 @@ if (solo === 'clips' || solo === 'playlist') {
   document.title = `SCC Replay · ${solo === 'clips' ? 'Clip list' : 'Playlist'}`;
 }
 connect();
+if (!solo) connectVideo();
 setInterval(() => { if (S.live) $('#clock').textContent = tod(now()); }, 1000 / 30);

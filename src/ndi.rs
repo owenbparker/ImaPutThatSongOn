@@ -15,6 +15,7 @@ pub const FOURCC_BGRA: u32 = fourcc(b"BGRA");
 pub const FOURCC_BGRX: u32 = fourcc(b"BGRX");
 pub const FOURCC_RGBA: u32 = fourcc(b"RGBA");
 pub const FOURCC_RGBX: u32 = fourcc(b"RGBX");
+pub const FOURCC_NV12: u32 = fourcc(b"NV12");
 
 const fn fourcc(c: &[u8; 4]) -> u32 {
     (c[0] as u32) | ((c[1] as u32) << 8) | ((c[2] as u32) << 16) | ((c[3] as u32) << 24)
@@ -302,19 +303,28 @@ impl Sender {
     }
 
     /// Sends one UYVY frame (synchronous send: NDI copies before returning).
+    /// NV12 frame: Y plane (width x height) followed by interleaved UV (width x height/2).
+    pub fn send_nv12(&self, data: &[u8], width: usize, height: usize, fps_n: i32, fps_d: i32) {
+        self.send(data, FOURCC_NV12, width, width, height, fps_n, fps_d)
+    }
+    #[allow(dead_code)]
     pub fn send_uyvy(&self, data: &[u8], width: usize, height: usize, fps_n: i32, fps_d: i32) {
+        self.send(data, FOURCC_UYVY, width * 2, width, height, fps_n, fps_d)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn send(&self, data: &[u8], fourcc: u32, stride: usize, width: usize, height: usize, fps_n: i32, fps_d: i32) {
         let Ok(api) = api() else { return };
         let v = VideoFrameV2 {
             xres: width as i32,
             yres: height as i32,
-            fourcc: FOURCC_UYVY,
+            fourcc,
             frame_rate_n: fps_n,
             frame_rate_d: fps_d,
             picture_aspect_ratio: width as f32 / height as f32,
             frame_format_type: FRAME_FORMAT_PROGRESSIVE,
             timecode: TIMECODE_SYNTHESIZE,
             p_data: data.as_ptr() as *mut u8,
-            line_stride_in_bytes: (width * 2) as i32,
+            line_stride_in_bytes: stride as i32,
             p_metadata: std::ptr::null(),
             timestamp: 0,
         };

@@ -19,11 +19,20 @@ use std::time::Duration;
 pub struct CamStatus {
     pub recording: bool,
     pub message: String,
+    /// Encoder frames per second (from ffmpeg's progress report).
+    pub fps: f64,
+    /// Encoding speed vs real time (1.0 = keeping up).
+    pub speed: f64,
+    /// Frames ffmpeg dropped / duplicated to hold the frame rate (input jitter shows up here).
+    pub drop_frames: u64,
+    pub dup_frames: u64,
 }
 
 pub struct CamRuntime {
     pub index: Mutex<CamIndex>,
     pub preview: Mutex<Option<Arc<Vec<u8>>>>,
+    /// Bumped on every new preview picture.
+    pub preview_seq: std::sync::atomic::AtomicU64,
     pub status: Mutex<CamStatus>,
     pub cfg: Mutex<CameraCfg>,
     stop: AtomicBool,
@@ -35,6 +44,7 @@ impl CamRuntime {
         Arc::new(CamRuntime {
             index: Mutex::new(CamIndex::default()),
             preview: Mutex::new(None),
+            preview_seq: std::sync::atomic::AtomicU64::new(0),
             status: Mutex::new(CamStatus::default()),
             cfg: Mutex::new(cfg),
             stop: AtomicBool::new(false),
@@ -101,6 +111,40 @@ pub fn pick_encoder(ffmpeg: &Path, wanted: &str) -> String {
     "libx264".to_string()
 }
 
+/// Hardware decoder for playback: NVIDIA (cuda) when the recording encoder is NVIDIA, else
+/// D3D11 on Windows. Checked with a real decode of a few frames; "" = software.
+pub fn pick_hwaccel(ffmpeg: &Path, encoder: &str, tmp: &Path) -> String {
+    let _ = std::fs::create_dir_all(tmp);
+    let test = tmp.join("hwtest.ts");
+    let quiet = |c: &mut Command| -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    };
+    let made = quiet(Command::new(ffmpeg).args(["-y", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-frames:v", "15", "-c:v", encoder, "-g", "15", "-f", "mpegts"]).arg(&test));
+    if !made {
+        return String::new();
+    }
+    let mut cands: Vec<(&str, &str)> = Vec::new();
+    if encoder.contains("nvenc") {
+        cands.push(("cuda", "cuda"));
+    }
+    if cfg!(windows) {
+        cands.push(("d3d11va", "d3d11"));
+    }
+    for (h, fmt) in cands {
+        if quiet(Command::new(ffmpeg).args(["-hide_banner", "-hwaccel", h, "-hwaccel_output_format", fmt, "-i"]).arg(&test).args(["-f", "null", "-"])) {
+            let _ = std::fs::remove_file(&test);
+            return h.to_string();
+        }
+    }
+    let _ = std::fs::remove_file(&test);
+    String::new()
+}
+
 fn encoder_args(s: &RecSettings) -> Vec<String> {
     let g = (s.fps / 2).max(1).to_string();
     let b = format!("{}M", s.bitrate_mbps);
@@ -136,6 +180,13 @@ pub fn split_args(s: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// Byte range of the first complete JPEG (FFD8 .. FFD9) in `b`.
+fn next_jpeg(b: &[u8]) -> Option<(usize, usize)> {
+    let a = b.windows(2).position(|w| w == [0xFF, 0xD8])?;
+    let e = b[a + 2..].windows(2).position(|w| w == [0xFF, 0xD9])?;
+    Some((a, a + 2 + e + 2))
 }
 
 /// ffmpeg input options for a capture device plugged into this PC.
@@ -215,7 +266,7 @@ struct RawInput {
 
 fn build_cmd(s: &RecSettings, cam_no: usize, src: &SourceCfg, raw: Option<&RawInput>, run_dir: &Path) -> Command {
     let mut c = Command::new(&s.ffmpeg);
-    c.args(["-hide_banner", "-loglevel", "warning", "-nostats", "-progress", "pipe:1"]);
+    c.args(["-hide_banner", "-loglevel", "warning", "-nostats", "-progress", "pipe:2"]);
     match (src, raw) {
         (_, Some(r)) => {
             c.args(["-use_wallclock_as_timestamps", "1", "-f", "rawvideo", "-pix_fmt", r.pix_fmt, "-s", &format!("{}x{}", r.width, r.height), "-i", "-"]);
@@ -238,7 +289,7 @@ fn build_cmd(s: &RecSettings, cam_no: usize, src: &SourceCfg, raw: Option<&RawIn
         _ => {}
     }
     let fc = format!(
-        "[0:v]scale={w}:{h}:flags=bicubic,fps={f},format=yuv420p,split=2[rec][pv];[pv]fps=6,scale=384:-2[pvo]",
+        "[0:v]scale={w}:{h}:flags=bicubic,fps={f},format=yuv420p,split=2[rec][pv];[pv]scale=640:-2:flags=fast_bilinear[pvo]",
         w = s.width,
         h = s.height,
         f = s.fps
@@ -249,8 +300,8 @@ fn build_cmd(s: &RecSettings, cam_no: usize, src: &SourceCfg, raw: Option<&RawIn
     c.arg(run_dir.join("seg.csv"));
     c.args(["-segment_list_type", "csv", "-reset_timestamps", "0"]);
     c.arg(run_dir.join("%06d.ts"));
-    c.args(["-map", "[pvo]", "-q:v", "8", "-f", "image2", "-update", "1", "-y"]);
-    c.arg(run_dir.join("preview.jpg"));
+    // Live preview for the operator screen: a full-frame-rate MJPEG stream on stdout.
+    c.args(["-map", "[pvo]", "-c:v", "mjpeg", "-q:v", "5", "-f", "mjpeg", "pipe:1"]);
     c.stdin(if raw.is_some() { Stdio::piped() } else { Stdio::null() });
     c.stdout(Stdio::piped());
     c.stderr(Stdio::piped());
@@ -381,30 +432,67 @@ fn run_ffmpeg(
     // Start time estimate: wall clock minus ffmpeg's output time; the smallest value seen is the
     // closest (encoder lag only ever adds).
     let start_ms = Arc::new(Mutex::new(f64::INFINITY));
+    let last_err = Arc::new(Mutex::new(String::new()));
     {
-        let start_ms = start_ms.clone();
+        // stderr carries ffmpeg's progress report (key=value lines) and its warnings.
+        let (start_ms, last_err, rt) = (start_ms.clone(), last_err.clone(), rt.clone());
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(v) = line.strip_prefix("out_time_us=") {
-                    if let Ok(us) = v.trim().parse::<f64>() {
-                        if us > 0.0 {
-                            let est = now_ms() as f64 - us / 1000.0;
-                            let mut s = start_ms.lock();
-                            if est < *s {
-                                *s = est;
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let Some((k, v)) = line.split_once('=').filter(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) else {
+                    if !line.trim().is_empty() {
+                        *last_err.lock() = line;
+                    }
+                    continue;
+                };
+                let v = v.trim();
+                match k {
+                    "out_time_us" => {
+                        if let Ok(us) = v.parse::<f64>() {
+                            if us > 0.0 {
+                                let est = now_ms() as f64 - us / 1000.0;
+                                let mut s = start_ms.lock();
+                                if est < *s {
+                                    *s = est;
+                                }
                             }
                         }
                     }
+                    "fps" => rt.status.lock().fps = v.parse().unwrap_or(0.0),
+                    "speed" => rt.status.lock().speed = v.trim_end_matches('x').parse().unwrap_or(0.0),
+                    "drop_frames" => rt.status.lock().drop_frames = v.parse().unwrap_or(0),
+                    "dup_frames" => rt.status.lock().dup_frames = v.parse().unwrap_or(0),
+                    _ => {}
                 }
             }
         });
     }
-    let last_err = Arc::new(Mutex::new(String::new()));
     {
-        let last_err = last_err.clone();
+        // stdout carries the MJPEG preview: whole JPEGs back to back.
+        let rt = rt.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                *last_err.lock() = line;
+            let mut r = stdout;
+            let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
+            let mut chunk = vec![0u8; 64 * 1024];
+            loop {
+                let n = match std::io::Read::read(&mut r, &mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&chunk[..n]);
+                let mut last = None;
+                let mut start = 0;
+                while let Some((a, b)) = next_jpeg(&buf[start..]) {
+                    last = Some((start + a, start + b));
+                    start += b;
+                }
+                if let Some((a, b)) = last {
+                    *rt.preview.lock() = Some(Arc::new(buf[a..b].to_vec()));
+                    rt.preview_seq.fetch_add(1, Ordering::Relaxed);
+                }
+                buf.drain(..start);
+                if buf.len() > 8 << 20 {
+                    buf.clear(); // lost sync; start over
+                }
             }
         });
     }
@@ -480,17 +568,11 @@ fn run_ffmpeg(
 
 fn follow(rt: Arc<CamRuntime>, run_dir: PathBuf, start_ms: Arc<Mutex<f64>>, done: Arc<AtomicBool>, buffer_minutes: u32) {
     let csv = run_dir.join("seg.csv");
-    let pv = run_dir.join("preview.jpg");
     let mut consumed = 0usize;
     let mut pending = String::new();
     let mut wrote_start = f64::NAN;
     loop {
         let finished = done.load(Ordering::SeqCst);
-        if let Ok(bytes) = std::fs::read(&pv) {
-            if bytes.len() > 4 && bytes[bytes.len() - 2..] == [0xFF, 0xD9] {
-                *rt.preview.lock() = Some(Arc::new(bytes));
-            }
-        }
         let s0 = *start_ms.lock();
         if s0.is_finite() {
             if let Ok(text) = std::fs::read_to_string(&csv) {
@@ -537,6 +619,12 @@ mod tests {
         assert_eq!(parse_dshow_devices(new), vec!["Cam Link 4K", "Decklink Video Capture"]);
         let old = "[dshow @ 0x1] DirectShow video devices\n[dshow @ 0x1]  \"USB Cam\"\n[dshow @ 0x1] DirectShow audio devices\n[dshow @ 0x1]  \"Mic\"";
         assert_eq!(parse_dshow_devices(old), vec!["USB Cam"]);
+    }
+    #[test]
+    fn jpeg_split() {
+        let b = [0u8, 0xFF, 0xD8, 1, 2, 0xFF, 0xD9, 0xFF, 0xD8, 3];
+        assert_eq!(next_jpeg(&b), Some((1, 7)));
+        assert_eq!(next_jpeg(&b[7..]), None);
     }
     #[test]
     fn splits_quoted_args() {

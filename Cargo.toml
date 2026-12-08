@@ -19,7 +19,11 @@ futures-util = "0.3"
 sha2 = "0.10"
 base64 = "0.22"
 parking_lot = "0.12"
+sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
