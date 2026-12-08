@@ -150,3 +150,6 @@ body.pip .panel{flex:1;height:auto}
 .bad{color:var(--red)!important}
 .out .stats{font-size:11px;color:var(--t4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #chipPerf b{font-weight:500}
+.thumb .cog{position:absolute;right:6px;bottom:4px;width:24px;height:24px;border:0;border-radius:50%;background:rgba(0,0,0,.6);color:#fff;font-size:14px;line-height:24px;padding:0;cursor:pointer;opacity:.75}
+.thumb .cog:hover{opacity:1;background:rgba(0,0,0,.85)}
+.thumb .rec{right:36px;bottom:12px}

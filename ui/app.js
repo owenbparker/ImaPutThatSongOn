@@ -144,7 +144,8 @@ function buildInputs() {
     const img = el('canvas', { 'data-v': `0:${i}` });
     const card = el('div', { class: 'cam', 'data-i': i, title: `${c.name} · ${c.desc}`,
       onclick: e => act({ do: 'angle', ch: e.shiftKey ? otherCh() : UI.sel, cam: i }) },
-      el('div', { class: 'thumb' }, img, el('span', { class: 'n' }, String(i + 1)), el('span', { class: 'chs' }), el('span', { class: 'rec' }), el('span', { class: 'fps mono' }), el('div', { class: 'off', hidden: true })),
+      el('div', { class: 'thumb' }, img, el('span', { class: 'n' }, String(i + 1)), el('span', { class: 'chs' }), el('span', { class: 'rec' }), el('span', { class: 'fps mono' }), el('div', { class: 'off', hidden: true }),
+        el('button', { class: 'cog', title: `Change ${c.name}`, onclick: ev => { ev.stopPropagation(); openDrawer('inputs', i); } }, '⚙')),
       el('span', { class: 'nm' }, el('i', { class: 'dot', style: `background:${TEAM[c.team] || '#8e8e93'}` }), c.name));
     g.append(card);
   });
@@ -396,9 +397,10 @@ async function loadSources() {
 function datalist(id, items) {
   return el('datalist', { id }, (items || []).map(v => el('option', { value: v })));
 }
-async function openDrawer(which) {
+async function openDrawer(which, only) {
+  UI.onlyInput = only ?? null;
   $('#drawer').hidden = false;
-  $('#dTitle').textContent = which === 'inputs' ? 'Inputs' : 'Settings';
+  $('#dTitle').textContent = which === 'inputs' ? (only != null ? `Input ${only + 1} · ${camName(only)}` : 'Inputs') : 'Settings';
   const body = $('#dBody');
   body.innerHTML = '';
   body.append(el('div', { class: 'empty' }, 'Loading…'));
@@ -448,7 +450,9 @@ function drawInputs() {
       el('span', { class: 'sub', style: 'align-self:center' },
         `${(s.devices || []).length} local devices · ${(s.ndi || []).length} NDI sources · ` + (s.obs_error ? `OBS: ${s.obs_error}` : `${(s.obs_scenes || []).length} OBS scenes`) + (s.ndi_error ? ` · NDI: ${s.ndi_error}` : ''))));
   const f = el('div', { class: 'form inputs-f' }, ['#', 'Name', 'Short', 'Team', 'Source', 'Pick / address', 'Offset ms', ''].map(h => el('span', { class: 'h' }, h)));
+  if (UI.onlyInput != null) body.append(el('button', { class: 'pill sm', style: 'margin-bottom:12px', onclick: () => openDrawer('inputs') }, 'Show all inputs'));
   S.live.cams.forEach((c, i) => {
+    if (UI.onlyInput != null && i !== UI.onlyInput) return;
     const src = c.source;
     let kind = src.kind;
     const row = el('div', { style: 'display:contents' });
